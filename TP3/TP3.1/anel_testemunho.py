@@ -19,6 +19,8 @@ with app.setup:
 def _():
     mo.md(r"""
     Vamos começar a construção do SFOTS proposicional com a classe definida para CHC definida na aula.
+
+    #Construção do SFOTS
     """)
 
 
@@ -30,6 +32,15 @@ class Anel(Ts):
         self.N, self.regenera = N, regenera
         self.w, self.c, self.t = {}, {}, {}   # i -> (pre, post)
         self.casos = []
+
+    def copia(self, k):
+        return [z3.Bool(f'{self.get_var_name(i)}_{k}') for i in range(len(self.pre_vars()))]
+
+    def inst(self, fml, pre, post=None):
+        pares = list(zip(self.pre_vars(), pre))
+        if post is not None:
+            pares += list(zip(self.post_vars(), post))
+        return z3.substitute(fml, *pares)
 
 
 @app.function
@@ -156,16 +167,103 @@ def caso(S, regra, i):
     return next(f for r, j, f in S.casos if r == regra and j == i)
 
 
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    # Referência Independente
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    Lista de Tuplos (Bool, Bool, Bool) que representam wi, ci, ti
+    """)
+
+
+@app.function
+def estado_inicial(N):
+    estado = []
+    for i in range(N):
+        estado.append([False, False, False])
+    estado[0][2] = True
+    return tuple(tuple(p) for p in estado)
+
+
+@app.function
+def estado_erro(estado, N):
+    count = 0
+    for i in range(N):
+        count += estado[i][1]
+    return count >= 2
+
+
+@app.function
+def troca(estado, trocas):
+    novo = list(estado)
+    for i, processo in trocas.items():
+        novo[i] = processo
+    return tuple(novo)
+
+
+@app.function
+def sucessores(estado, N, regenera):
+    resultado = []
+    for i in range(N):
+        j = (i + 1) % N
+        wi, ci, ti = estado[i]
+        wil,cil,til = estado[j]
+        inativo = (not wi) and (not ci)
+        
+        if inativo: # pedir
+            resultado.append(troca(estado, {i: (True, ci, ti)}))
+        if wi and ti: #entrar
+            resultado.append(troca(estado, {i: (False,True,ti)}))
+        if ci: #sair
+            resultado.append(troca(estado, {i: (wi,False,False), j: (wil,cil,True)}))
+        if inativo and ti: #passar
+            resultado.append(troca(estado, {i: (wi,ci,False), j: (wil,cil,True)}))
+        if regenera and (wi and not ti):
+            resultado.append(troca(estado, {i: (wi,ci,True)}))
+    return resultado
+
+
+@app.function
+def acessiveis(N, regenera):
+    inicial = estado_inicial(N)
+    visitados = {inicial}
+    fila = [inicial]
+    while fila:
+        estado = fila.pop(0)
+        for s in sucessores(estado, N, regenera):
+            if s not in visitados:
+                visitados.add(s)
+                fila.append(s)
+    return visitados
+
+
+@app.function
+def estado_para_z3(S, estado):
+    valores = [v for processo in estado for v in processo]
+    return z3.And(*[var == val for var, val in zip(S.pre_vars(), valores)])
+
+
+@app.function
+def z3_para_estado(S, modelo, vars):
+    return 
+    # TODO: dual de estado_para_z3 => estado_para_z3 é isomorfa a z3_para_estado (para ti Bruno)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    # *K*-indução
+    """)
+
+
 @app.cell
 def _():
-    S = anel(3)
-    print(S.Bad)
-    print(len(S.casos))   # esperado: 8
-
-    s = z3.Solver()
-    s.add(S.Init, caso(S, 'passar', 0))
-    print(s.check())      # esperado: sat
-    print(s.model())      # só passa o testemunho: t0 False, t1 True (no estado seguinte)
+    return
 
 
 if __name__ == "__main__":
