@@ -29,7 +29,7 @@ class Anel(Ts):
         assert N >= 2
         self.N, self.regenera = N, regenera
         self.w, self.c, self.t = {}, {}, {}   # i -> (pre, post)
-        self.casos = []                       # (regra, i, formula)
+        self.casos = []
 
 
 @app.function
@@ -53,7 +53,8 @@ def anel(N, regenera=False):
     # 3) transições
     constroi_tr(S)
 
-    # 4) TODO: S.Bad
+    # 4) S.Bad
+    constroi_erro(S)
 
     return S
 
@@ -108,6 +109,15 @@ def regra_passar(S, i):
 
 
 @app.function
+def regra_regenerar(S, i):
+    w, w_out = S.w[i]
+    t, t_out = S.t[i]
+    condicao = z3.And(w, z3.Not(t))
+    efeito = t_out
+    return z3.And(condicao, efeito, moldura(S, [t_out]))
+
+
+@app.function
 def regras_anel(regenera):
     """Dicionário nome -> função. Tem de ser criado dentro de uma função
     para ser visível a partir de outras @app.function."""
@@ -118,7 +128,7 @@ def regras_anel(regenera):
         'passar': regra_passar,
     }
     if regenera:
-        pass  # TODO: regras['regenerar'] = regra_regenerar (quando existir)
+        regras['regenerar'] = regra_regenerar
     return regras
 
 
@@ -132,6 +142,15 @@ def constroi_tr(S):
 
 
 @app.function
+def constroi_erro(S):
+    pares = []
+    for i in range(S.N):
+        for j in range(i + 1, S.N):
+            pares.append(z3.And(S.c[i][0],S.c[j][0]))
+    S.Bad = z3.Or(*pares)
+
+
+@app.function
 def caso(S, regra, i):
     """Fórmula do caso (regra, processo i); útil para testes e para o BMC."""
     return next(f for r, j, f in S.casos if r == regra and j == i)
@@ -139,7 +158,8 @@ def caso(S, regra, i):
 
 @app.cell
 def _():
-    S = anel(2)
+    S = anel(3)
+    print(S.Bad)
     print(len(S.casos))   # esperado: 8
 
     s = z3.Solver()
