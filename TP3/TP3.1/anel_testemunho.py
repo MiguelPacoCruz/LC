@@ -249,9 +249,47 @@ def estado_para_z3(S, estado):
 
 
 @app.function
-def z3_para_estado(S, modelo, vars):
-    return 
-    # TODO: dual de estado_para_z3 => estado_para_z3 é isomorfa a z3_para_estado (para ti Bruno)
+def z3_para_estado(modelo, variaveis):
+    res = []
+    i = 0
+    t = []
+    for v in variaveis:
+        valorz3 = modelo.eval(v, model_completion=True)
+        valor = z3.is_true(valorz3)
+        t.append(valor)
+        i += 1
+        if i == 3:
+            res.append(tuple(t))
+            t = []
+            i = 0
+    return tuple(res)
+
+
+@app.function
+def valida_tr(N, regenera):
+    S = anel(N, regenera)
+    A = acessiveis(N, regenera)
+    post = S.post_vars()
+
+    for e in A:
+        s = z3.Solver()
+        s.add(estado_para_z3(S, e), S.Tr)
+        obtidos = set()
+        while s.check() == z3.sat:
+            m = s.model()
+            obtidos.add(z3_para_estado(m,post))
+            s.add(z3.Or([v != m.eval(v, model_completion=True) for v in post]))
+        esperados = esperados = set(sucessores(e, N, regenera))
+        if obtidos != esperados:
+            return e, obtidos - esperados, esperados - obtidos
+    return True
+
+
+@app.cell
+def _():
+    for N in (2, 3):
+        for reg in (False, True):
+            print(N, reg, valida_tr(N, reg))
 
 
 @app.cell(hide_code=True)
