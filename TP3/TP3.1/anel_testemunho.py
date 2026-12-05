@@ -5,13 +5,15 @@
 
 import marimo
 
-__generated_with = "0.26.0"
+__generated_with = "0.26.1"
 app = marimo.App(width="medium")
 
 with app.setup:
     import marimo as mo
     import sys
     import z3
+    from z3 import (And, Or, Not, Solver, Bool, BoolSort,
+                    substitute, is_true, sat)
     from CHC import Ts, HtmlStr
 
 
@@ -34,13 +36,13 @@ class Anel(Ts):
         self.casos = []
 
     def copia(self, k):
-        return [z3.Bool(f'{self.get_var_name(i)}_{k}') for i in range(len(self.pre_vars()))]
+        return [Bool(f'{self.get_var_name(i)}_{k}') for i in range(len(self.pre_vars()))]
 
     def inst(self, fml, pre, post=None):
         pares = list(zip(self.pre_vars(), pre))
         if post is not None:
             pares += list(zip(self.post_vars(), post))
-        return z3.substitute(fml, *pares)
+        return substitute(fml, *pares)
 
 
 @app.function
@@ -49,17 +51,17 @@ def anel(N, regenera=False):
 
     # 1) variáveis: por cada processo, w_i, c_i, t_i
     for i in range(N):
-        S.w[i] = S.add_var(z3.BoolSort(), name=f'w{i}')
-        S.c[i] = S.add_var(z3.BoolSort(), name=f'c{i}')
-        S.t[i] = S.add_var(z3.BoolSort(), name=f't{i}')
+        S.w[i] = S.add_var(BoolSort(), name=f'w{i}')
+        S.c[i] = S.add_var(BoolSort(), name=f'c{i}')
+        S.t[i] = S.add_var(BoolSort(), name=f't{i}')
 
     # 2) estado inicial (só variáveis pre-estado, ou seja, índice [0])
     cond = []
     for i in range(N):
-        cond.append(z3.Not(S.w[i][0]))
-        cond.append(z3.Not(S.c[i][0]))
-        cond.append(S.t[i][0] if i == 0 else z3.Not(S.t[i][0]))
-    S.Init = z3.And(*cond)
+        cond.append(Not(S.w[i][0]))
+        cond.append(Not(S.c[i][0]))
+        cond.append(S.t[i][0] if i == 0 else Not(S.t[i][0]))
+    S.Init = And(*cond)
 
     # 3) transições
     constroi_tr(S)
@@ -74,7 +76,7 @@ def anel(N, regenera=False):
 def moldura(S, alteradas):
     """Tudo o que a regra não altera fica igual (v_out == v)."""
     ids = {v_out.get_id() for v_out in alteradas}
-    return z3.And(*[v_out == v for v, v_out in S.pre_post_vars()
+    return And(*[v_out == v for v, v_out in S.pre_post_vars()
                     if v_out.get_id() not in ids])
 
 
@@ -82,9 +84,9 @@ def moldura(S, alteradas):
 def regra_pedir(S, i):
     w, w_out = S.w[i]
     c, c_out = S.c[i]
-    condicao = z3.And(z3.Not(w), z3.Not(c))
+    condicao = And(Not(w), Not(c))
     efeito = w_out
-    return z3.And(condicao, efeito, moldura(S, [w_out]))
+    return And(condicao, efeito, moldura(S, [w_out]))
 
 
 @app.function
@@ -92,9 +94,9 @@ def regra_entrar(S, i):
     w, w_out = S.w[i]
     c, c_out = S.c[i]
     t, t_out = S.t[i]
-    condicao = z3.And(w, t)
-    efeito = z3.And(z3.Not(w_out), c_out)
-    return z3.And(condicao, efeito, moldura(S, [w_out, c_out]))
+    condicao = And(w, t)
+    efeito = And(Not(w_out), c_out)
+    return And(condicao, efeito, moldura(S, [w_out, c_out]))
 
 
 @app.function
@@ -104,8 +106,8 @@ def regra_sair(S, i):
     t, t_out = S.t[i]
     tm, tm_out = S.t[(i + 1) % S.N]  # t_{i+1 mod N}
     condicao = c
-    efeito = z3.And(z3.Not(c_out), z3.Not(t_out), tm_out)
-    return z3.And(condicao, efeito, moldura(S, [c_out, t_out, tm_out]))
+    efeito = And(Not(c_out), Not(t_out), tm_out)
+    return And(condicao, efeito, moldura(S, [c_out, t_out, tm_out]))
 
 
 @app.function
@@ -114,18 +116,18 @@ def regra_passar(S, i):
     c, c_out = S.c[i]
     t, t_out = S.t[i]
     tm, tm_out = S.t[(i + 1) % S.N]  # t_{i+1 mod N}
-    condicao = z3.And(z3.Not(w), z3.Not(c), t)
-    efeito = z3.And(z3.Not(t_out), tm_out)
-    return z3.And(condicao, efeito, moldura(S, [t_out, tm_out]))
+    condicao = And(Not(w), Not(c), t)
+    efeito = And(Not(t_out), tm_out)
+    return And(condicao, efeito, moldura(S, [t_out, tm_out]))
 
 
 @app.function
 def regra_regenerar(S, i):
     w, w_out = S.w[i]
     t, t_out = S.t[i]
-    condicao = z3.And(w, z3.Not(t))
+    condicao = And(w, Not(t))
     efeito = t_out
-    return z3.And(condicao, efeito, moldura(S, [t_out]))
+    return And(condicao, efeito, moldura(S, [t_out]))
 
 
 @app.function
@@ -149,7 +151,7 @@ def constroi_tr(S):
     for nome, f in regras_anel(S.regenera).items():
         for i in range(S.N):
             S.casos.append((nome, i, f(S, i)))
-    S.Tr = z3.Or(*[f for _, _, f in S.casos])
+    S.Tr = Or(*[f for _, _, f in S.casos])
 
 
 @app.function
@@ -157,8 +159,8 @@ def constroi_erro(S):
     pares = []
     for i in range(S.N):
         for j in range(i + 1, S.N):
-            pares.append(z3.And(S.c[i][0],S.c[j][0]))
-    S.Bad = z3.Or(*pares)
+            pares.append(And(S.c[i][0],S.c[j][0]))
+    S.Bad = Or(*pares)
 
 
 @app.function
@@ -245,7 +247,7 @@ def acessiveis(N, regenera):
 @app.function
 def estado_para_z3(S, estado):
     valores = [v for processo in estado for v in processo]
-    return z3.And(*[var == val for var, val in zip(S.pre_vars(), valores)])
+    return And(*[var == val for var, val in zip(S.pre_vars(), valores)])
 
 
 @app.function
@@ -255,7 +257,7 @@ def z3_para_estado(modelo, variaveis):
     t = []
     for v in variaveis:
         valorz3 = modelo.eval(v, model_completion=True)
-        valor = z3.is_true(valorz3)
+        valor = is_true(valorz3)
         t.append(valor)
         i += 1
         if i == 3:
@@ -272,20 +274,20 @@ def valida_tr(N, regenera):
     post = S.post_vars()
 
     for e in A:
-        s = z3.Solver()
+        s = Solver()
         s.add(estado_para_z3(S, e), S.Tr)
         obtidos = set()
-        while s.check() == z3.sat:
+        while s.check() == sat:
             m = s.model()
             obtidos.add(z3_para_estado(m,post))
-            s.add(z3.Or([v != m.eval(v, model_completion=True) for v in post]))
+            s.add(Or([v != m.eval(v, model_completion=True) for v in post]))
         esperados = esperados = set(sucessores(e, N, regenera))
         if obtidos != esperados:
             return e, obtidos - esperados, esperados - obtidos
     return True
 
 
-@app.cell
+@app.cell(disabled=True)
 def _():
     for N in (2, 3):
         for reg in (False, True):
@@ -299,9 +301,250 @@ def _():
     """)
 
 
+@app.function
+def kinduction_always(declare, init, trans, inv, k):
+
+    solver = Solver()
+
+    states = [declare(i) for i in range(k)]
+    base = [init(states[0])]
+
+    for i in range(k - 1):
+        base.append(trans(states[i], states[i + 1]))
+
+    caso_base = And(And(base), Or([Not(inv(s)) for s in states]))
+    solver.add(caso_base)
+
+    if solver.check() == sat:
+        model = solver.model()
+        return "caso base", [z3_para_estado(model, s) for s in states]
+
+    solver.reset()
+
+    states = [declare(i) for i in range(k + 1)]
+    inductive = []
+
+    for i in range(k):
+        inductive.append(trans(states[i], states[i + 1]))
+
+    inductive.append(And([inv(states[i]) for i in range(k)]))
+    inductive.append(Not(inv(states[k])))
+
+    step_case = And(inductive)
+    solver.add(step_case)
+
+    if solver.check() == sat:
+        model = solver.model()
+        return "passo indutivo", [z3_para_estado(model, s) for s in states]
+
+    return None, None
+
+
+@app.function
+def k_inducao(S, k):
+    return kinduction_always(
+        lambda i: S.copia(i),
+        lambda X: S.inst(S.Init, X),
+        lambda X, Y: S.inst(S.Tr, X, Y),
+        lambda X: Not(S.inst(S.Bad, X)),
+        k)
+
+
+@app.function
+def mostra_estado(estado):
+    partes = []
+    for i, (w, c, t) in enumerate(estado):
+        flags = ''.join(n for n, v in (('w', w), ('c', c), ('t', t)) if v)
+        partes.append(f"P{i}[{flags or '-'}]")
+    return '  '.join(partes)
+
+
+@app.function
+def mostra_traco(estados, A=None):
+    for n, e in enumerate(estados):
+        extra = f"  | #t={sum(p[2] for p in e)}"
+        if A is not None:
+            extra += f"  acessivel={e in A}"
+        print(f"  {n}: {mostra_estado(e)}{extra}")
+
+
+@app.function
+def tabela_kind(N, ks):
+    S = anel(N)
+    return [(k, k_inducao(S, k)[0]) for k in ks]
+
+
+@app.function
+def analisa_contraexemplo(N, k):
+    S = anel(N)
+    r, ce = k_inducao(S, k)
+    print(f"N={N}, k={k}: {r}")
+    if ce is not None:
+        mostra_traco(ce, acessiveis(N, False))
+
+
+@app.function
+def imprime_tabela_kind(Ns, ks):
+    for N in Ns:
+        print(f"N={N}: {tabela_kind(N, ks)}")
+
+
 @app.cell
 def _():
-    return
+    imprime_tabela_kind((2, 3, 4), range(1, 11))
+
+
+@app.cell
+def _():
+    analisa_contraexemplo(2, 1)   # o mais curto: P1 na secção crítica sem testemunho
+
+
+@app.cell
+def _():
+    analisa_contraexemplo(2, 4)   # dois testemunhos desde o início
+
+
+@app.cell
+def _():
+    analisa_contraexemplo(3, 2)   # o mesmo fenómeno com N=3
+
+
+@app.function
+def verifica_kind(Ns, ks):
+    for N in Ns:
+        A = acessiveis(N, False)
+        for k in ks:
+            r, ce = k_inducao(anel(N), k)
+            assert r != "caso base"
+            if ce is not None:
+                assert ce[0] not in A
+    return "ok"
+
+
+@app.cell
+def _():
+    verifica_kind((2, 3), range(1, 6))
+
+
+@app.function
+def e_invariante(S, inv):
+    def insat(*fs):
+        s = z3.Solver()
+        s.add(*fs)
+        return s.check() == z3.unsat
+
+    inicial = insat(S.Init, Not(inv))
+    indutivo = insat(inv, S.Tr, z3.Not(S.to_post(inv)))
+    seguro = insat(inv, S.Bad)
+    return inicial, indutivo, seguro
+
+
+@app.function
+def inv_exato(S, N, regenera):
+    return Or(*[estado_para_z3(S, e) for e in acessiveis(N, regenera)])
+
+
+@app.function
+def casos_e_invariante(N, regenera=False):
+    S = anel(N, regenera)
+    return {
+        "Not(Bad)":   e_invariante(S, z3.Not(S.Bad)),
+        "True":       e_invariante(S, z3.BoolVal(True)),
+        "acessiveis": e_invariante(S, inv_exato(S, N, regenera)),
+    }
+
+
+@app.cell
+def _():
+    casos_e_invariante(2)
+
+
+@app.cell
+def _():
+    casos_e_invariante(3)
+
+
+@app.cell
+def _():
+    casos_e_invariante(2, True)
+
+
+@app.function
+def verifica_e_invariante(Ns):
+    for N in Ns:
+        assert casos_e_invariante(N, False) == {
+            "Not(Bad)": (True, False, True),
+            "True": (True, True, False),
+            "acessiveis": (True, True, True)}
+        assert casos_e_invariante(N, True)["acessiveis"] == (True, True, False)
+    return "ok"
+
+
+@app.cell
+def _():
+    verifica_e_invariante((2, 3))
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## Alínea 2 — A $k$-indução falha
+
+    **Resultados.** Para a propriedade $P \equiv \neg\mathsf{E}$ ("nunca dois processos
+    na secção crítica"), o caso base da $k$-indução nunca falha, como esperado, porque o sistema
+    é seguro. O que falha é o **passo indutivo**:
+
+    - com $N=2$, falha para $k=1,\dots,4$ e passa a partir de $k=5$;
+    - com $N=3$, não passou em nenhum dos $k$ testados (de 1 a 59);
+    - com $N=4$, falhou para todos os $k$ testados (de 1 a 15).
+
+    Isto não prova que a $k$-indução nunca funcione para $N\ge 3$, só que não funcionou
+    até onde testámos.
+
+    **Porque falha.** O passo indutivo não parte de $\mathsf{I}$. Pede que
+    $k$ estados consecutivos satisfaçam $P$ e pergunta se o seguinte também a satisfaz, mas o primeiro
+    estado é *arbitrário*, não precisa de ser acessível. Se existir um estado que satisfaz $P$,
+    não é acessível e leva a um erro em $k$ passos, o passo falha, mesmo com o sistema seguro.
+
+    **Os contra-exemplos.** Para $N=2$ e $k=1$ o solver devolve:
+
+    | passo | estado |
+    |---|---|
+    | 0 | `P0[wt]  P1[c]` |
+    | 1 | `P0[ct]  P1[c]` |
+
+    No estado 0, o processo $P_1$ está na secção crítica **sem ter o testemunho**. Tem só um
+    testemunho, mas viola um facto que o protocolo garante: *quem está na secção crítica tem o
+    testemunho*. A regra **entrar** exige o testemunho para entrar, mas nenhuma regra proíbe
+    um estado que já *comece* com $c_1$ verdadeiro e $t_1$ falso.
+
+    Para $k=4$, o contra-exemplo é outro:
+
+    | passo | estado |
+    |---|---|
+    | 0 | `P0[t]   P1[t]` |
+    | 1 | `P0[t]   P1[wt]` |
+    | 2 | `P0[t]   P1[ct]` |
+    | 3 | `P0[wt]  P1[ct]` |
+    | 4 | `P0[ct]  P1[ct]` |
+
+    Aqui o estado 0 tem **dois testemunhos**, e os dois processos acabam na secção crítica.
+
+    **Porque não são acessíveis.** Calculámos por pesquisa em largura os estados acessíveis a
+    partir de $\mathsf{I}$ (12 para $N=2$ e 36 para $N=3$) e verificámos que o primeiro
+    estado de cada contra-exemplo **não** pertence a esse conjunto. Em todos os estados acessíveis há exatamente
+    um $t_i$ verdadeiro, e a regra **sair** e **passar** só movem o testemunho, nunca o criam.
+
+    **O que isto mostra.** O argumento informal ("só há um testemunho, logo só um processo
+    entra") apoia-se em factos que não estão escritos em nenhuma regra:
+
+    1. há exatamente um testemunho;
+    2. quem está na secção crítica tem o testemunho.
+
+    A propriedade $P$ sozinha não os diz, e a $k$-indução, que só vê $k$ estados de cada vez,
+    não os descobre. Para provar a segurança, um algoritmo tem de encontrar sozinho um
+    invariante que os inclua. É isso que os algoritmos da alínea 3 vão tentar.
+    """)
 
 
 if __name__ == "__main__":
