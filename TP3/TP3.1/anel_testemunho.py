@@ -15,6 +15,8 @@ with app.setup:
     from z3 import (And, Or, Not, Solver, Bool, BoolSort,
                     substitute, is_true, sat)
     from CHC import Ts, HtmlStr
+    import time
+    from pdr_lia import app as pdr_app
 
 
 @app.cell(hide_code=True)
@@ -545,6 +547,255 @@ def _():
     não os descobre. Para provar a segurança, um algoritmo tem de encontrar sozinho um
     invariante que os inclua. É isso que os algoritmos da alínea 3 vão tentar.
     """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    # BMC
+    """)
+
+
+@app.function
+def gera_traco(declare, init, trans, erro, k):
+    solver = z3.Solver()
+    estados = [declare(i) for i in range(k + 1)]
+    solver.add(init(estados[0]))
+    for i in range(k):
+        solver.add(trans(estados[i], estados[i + 1]))
+    solver.add(erro(estados[k]))
+    if solver.check() != z3.sat:
+        return None, None
+    return solver.model(), estados
+
+
+@app.function
+def passo_aplicado(S, modelo, X, Y):
+    for regra, i, f in S.casos:
+        if z3.is_true(modelo.eval(S.inst(f, X, Y), model_completion=True)):
+            return (regra, i)
+    return None
+
+
+@app.function
+def bmc(S, K):
+    for k in range(K + 1):
+        modelo, Xs = gera_traco(
+            lambda i: S.copia(i),
+            lambda X: S.inst(S.Init, X),
+            lambda X, Y: S.inst(S.Tr, X, Y),
+            lambda X: S.inst(S.Bad, X),
+            k)
+        if modelo is not None:
+            estados = [z3_para_estado(modelo, X) for X in Xs]
+            passos = [passo_aplicado(S, modelo, Xs[i], Xs[i + 1]) for i in range(k)]
+            return estados, passos
+    return None
+
+
+@app.function
+def mostra_bmc(traco):
+    if traco is None:
+        print("sem traço de erro")
+        return
+    estados, passos = traco
+    print(f"traço de comprimento {len(passos)}")
+    for n, e in enumerate(estados):
+        print(f"  {n}: {mostra_estado(e)}")
+        if n < len(passos):
+            regra, i = passos[n]
+            print(f"      --{regra} (P{i})-->")
+
+
+@app.function
+def traco_valido(N, regenera, traco):
+    estados, passos = traco
+    if estados[0] != estado_inicial(N):
+        return False
+    for a, b in zip(estados, estados[1:]):
+        if b not in sucessores(a, N, regenera):
+            return False
+    return estado_erro(estados[-1], N)
+
+
+@app.function
+def distancia_erro(N, regenera):
+    atual = {estado_inicial(N)}
+    vistos = set(atual)
+    d = 0
+    while atual:
+        if any(estado_erro(e, N) for e in atual):
+            return d
+        prox = set()
+        for e in atual:
+            for s in sucessores(e, N, regenera):
+                if s not in vistos:
+                    vistos.add(s)
+                    prox.add(s)
+        atual = prox
+        d += 1
+    return None
+
+
+@app.function
+def verifica_bmc(Ns, K):
+    for N in Ns:
+        assert bmc(anel(N, False), K) is None
+        assert distancia_erro(N, False) is None
+        tr = bmc(anel(N, True), K)
+        assert tr is not None
+        assert traco_valido(N, True, tr)
+        assert len(tr[1]) == distancia_erro(N, True)
+        assert None not in tr[1]
+    return "ok"
+
+
+@app.cell
+def _():
+    mostra_bmc(bmc(anel(2, True), 10))
+
+
+@app.cell
+def _():
+    mostra_bmc(bmc(anel(3, True), 10))
+
+
+@app.cell
+def _():
+    bmc(anel(2, False), 10)   # None: sem erro acessível
+
+
+@app.cell
+def _():
+    verifica_bmc((2, 3, 4), 12)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    # PDR
+    """)
+
+
+@app.function
+def carrega_pdr():
+    _, defs = pdr_app.run()
+    return defs["CFA"], defs["PDR"], defs["e_modelo"]
+
+
+@app.cell
+def _():
+    CFA, PDR, e_modelo = carrega_pdr()
+    return CFA, PDR
+
+
+@app.function
+def para_cfa(S, CFA):
+    nomes = [S.get_var_name(i) for i in range(len(S.pre_vars()))]
+    X = [z3.Int(n) for n in nomes]
+    Xp = [z3.Int(n + "'") for n in nomes]
+
+    def bool_para_int(f):
+        pares = [(b, v == 1) for b, v in zip(S.pre_vars() + S.post_vars(), X + Xp)]
+        return z3.substitute(f, *pares)
+
+    dominio = z3.And(*[z3.And(0 <= v, v <= 1) for v in Xp])
+    igual = z3.And(*[vp == v for v, vp in zip(X, Xp)])
+
+    init = z3.And(bool_para_int(S.to_post(S.Init)), dominio)
+    trans = z3.And(bool_para_int(S.Tr), dominio)
+    erro = z3.And(bool_para_int(S.to_post(S.Bad)), igual)
+
+    ramos = {("system", "do"): init,
+             ("do", "do"): trans,
+             ("do", "error"): erro}
+    return CFA(nomes, ramos, f"anel N={S.N} regenera={S.regenera}")
+
+
+@app.function
+def corre_pdr(N, regenera, CFA, PDR, max_N=15, max_passos=2000):
+    S = anel(N, regenera)
+    cfa = para_cfa(S, CFA)
+    pdr = PDR(cfa, max_N=max_N, max_passos=max_passos)
+    t0 = time.time()
+    resultado, testemunha = pdr.resolve()
+    return S, cfa, pdr, resultado, testemunha, time.time() - t0
+
+
+@app.cell
+def _(CFA, PDR):
+    S2, cfa2, pdr2, r2, w2, t2 = corre_pdr(2, False, CFA, PDR)
+    r2, pdr2.N, pdr2.passos, round(t2, 2)
+
+
+@app.function
+def int_para_bool(S, f):
+    nomes = [S.get_var_name(i) for i in range(len(S.pre_vars()))]
+    pares = [(z3.Int(n), z3.If(b, z3.IntVal(1), z3.IntVal(0)))
+             for n, b in zip(nomes, S.pre_vars())]
+    return z3.substitute(f, *pares)
+
+
+@app.function
+def n_lemas(f):
+    f = z3.simplify(f)
+    return len(f.children()) if z3.is_and(f) else 1
+
+
+@app.function
+def cobre_acessiveis(S, N, regenera, inv):
+    for e in acessiveis(N, regenera):
+        s = z3.Solver()
+        s.add(estado_para_z3(S, e), z3.Not(inv))
+        if s.check() != z3.unsat:
+            return False
+    return True
+
+
+@app.function
+def pdr_validado(N, regenera, CFA, PDR, max_N=15, max_passos=3000):
+    S = anel(N, regenera)
+    cfa = para_cfa(S, CFA)
+    pdr = PDR(cfa, max_N=max_N, max_passos=max_passos)
+    t0 = time.time()
+    resultado, w = pdr.resolve()
+    tempo = time.time() - t0
+    out = {"N": N, "regenera": regenera, "resultado": resultado,
+           "frames": pdr.N, "obrigacoes": pdr.passos, "tempo": round(tempo, 2)}
+    if resultado == "sat":
+        inv = int_para_bool(S, w["do"])
+        out["lemas"] = n_lemas(w["do"])
+        out["e_invariante"] = e_invariante(S, inv)
+        out["cobre_acessiveis"] = cobre_acessiveis(S, N, regenera, inv)
+    elif resultado == "unsat":
+        out["comprimento"] = len(w) - 3   # caminho = system, do..., error
+    return out, w
+
+
+@app.function
+def verifica_pdr(Ns, CFA, PDR):
+    for N in Ns:
+        out, _ = pdr_validado(N, False, CFA, PDR)
+        assert (out["resultado"] == "sat" and out["e_invariante"] == (True, True, True)
+                and out["cobre_acessiveis"]), out
+        out, _ = pdr_validado(N, True, CFA, PDR)
+        assert out["resultado"] == "unsat" and out["comprimento"] == distancia_erro(N, True), out
+    return "ok"
+
+
+@app.cell
+def _(CFA, PDR):
+    pdr_validado(2, False, CFA, PDR)[0]
+
+
+@app.cell
+def _(CFA, PDR):
+    pdr_validado(2, True, CFA, PDR)[0]
+
+
+@app.cell
+def _(CFA, PDR):
+    verifica_pdr((2, 3), CFA, PDR)
 
 
 if __name__ == "__main__":
