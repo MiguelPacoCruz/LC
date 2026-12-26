@@ -288,11 +288,11 @@ def procura(fs, ests):
 
 
 @app.function
-def valida_traco(modelo, traco):
-    declare, init, trans = modelo["declare"], modelo["init"], modelo["trans"]
+def valida_passos(modelo, traco):
+    """Cada par satisfaz T e nenhum passo temporizado viola a urgência."""
+    declare, trans = modelo["declare"], modelo["trans"]
     guarda_ativa, D = modelo["guarda_ativa"], modelo["D"]
     est = [declare(i) for i in range(len(traco))]
-    ok_init = procura([init(est[0]), fixa(est[0], traco[0])], []) is not None
     passos_ok, urgencia_ok, n_temp = True, True, 0
     for i in range(len(traco) - 1):
         a, b = traco[i], traco[i + 1]
@@ -303,8 +303,16 @@ def valida_traco(modelo, traco):
             n_temp += 1
             urgencia_ok &= procura([guarda_ativa(est[i]),
                                     fixa(est[i], a)], []) is None
-    return dict(inicio_ok=ok_init, passos_ok=passos_ok,
-                urgencia_ok=urgencia_ok, n_temporizadas=n_temp)
+    return dict(passos_ok=passos_ok, urgencia_ok=urgencia_ok,
+                n_temporizadas=n_temp)
+
+
+@app.function
+def valida_traco(modelo, traco):
+    """`valida_passos` e, além disso, o estado 0 satisfaz `init`."""
+    s0 = modelo["declare"](0)
+    ok_init = procura([modelo["init"](s0), fixa(s0, traco[0])], []) is not None
+    return dict(inicio_ok=ok_init, **valida_passos(modelo, traco))
 
 
 @app.cell
@@ -321,6 +329,9 @@ def _(M, btn_bmc):
     _linhas = []
     for _p in (sem_hipo, sem_alarme):
         _res = bmc(M, _p, 20)
+        if _res is not None:
+            _v = valida_traco(M, _res[1])
+            assert _v["inicio_ok"] and _v["passos_ok"] and _v["urgencia_ok"], _v
         _linhas.append(
             f"- `{_p.__name__}`: "
             + ("**sem violações até K=20**" if _res is None
@@ -379,6 +390,9 @@ def _(M, btn_kind):
     _out = []
     for _k in range(1, 5):
         _r = k_inducao(M, sem_hipo, _k)
+        assert _r["base"] is None and not _r["passo"]
+        _v = valida_passos(M, _r["ce"])
+        assert _v["passos_ok"] and _v["urgencia_ok"], _v
         _out.append(f"- k={_k}: caso base seguro = **{_r['base'] is None}**, "
                     f"passo indutivo = **{_r['passo']}**")
         if _r["ce"]:
@@ -389,15 +403,13 @@ def _(M, btn_kind):
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    **Porque falha.** O caso base passa, o passo indutivo não, para
-    qualquer $k$ que experimentes. O contraexemplo de indução é um estado
-    SUSP com $G$ perto de 70 e $I>0$: o passo de Euler faz
-    $G'=G-\Delta aI<70$. Esse estado **não é alcançável** (tem
-    $G_p=G-\frac ab I<L_s$ em SUSP com $G$ quase em 70, e o controlador
-    teria suspendido muito antes), mas $G\ge70$ não guarda nenhuma informação
-    sobre $I$, por isso a propriedade não é indutiva. Aumentar $k$ não
-    resolve: o solver arranja sempre uma cadeia de $k$ passos SUSP com $I$
-    minúsculo antes do estado mau.
+    **Porque falha, para qualquer $k$.** O caso base passa, o passo indutivo
+    não. Fixemos $k\ge1$ e, em SUSP com $r=0$, $t=0$ e $I_0=1$, seja
+    $G_p = 70 - 0{,}6/2^k$. Como $G_p$ se mantém e $I$ é reduzida a metade em
+    cada passo, $G_j = G_p + 0{,}4/2^j$. Logo $G_j\ge70$ para $j<k$ e $G_k<70$.
+    Como $50\le G_j\le100$, nenhuma guarda está ativa e o tempo avança.
+    Portanto há sempre um contraexemplo de indução. Este estado **não é
+    alcançável**, porque tem $G_p<78$, mas $G\ge70$ não guarda essa informação.
 
     ### O invariante
 
@@ -480,6 +492,7 @@ def _(M):
     _lin = []
     for _p in (sem_hipo, sem_alarme):
         _r = e_invariante(M, inv0, _p)
+        assert _r["inicial"] and _r["indutivo"] and _r["implica_prop"]
         _lin.append(f"- `{_p.__name__}`: I→inv = **{_r['inicial']}**, "
                     f"inv∧T→inv' = **{_r['indutivo']}**, "
                     f"inv→prop = **{_r['implica_prop']}**")
@@ -573,6 +586,12 @@ def _():
 def _(M, btn_viv):
     mo.stop(not btn_viv.value, mo.md("*Clica para correr a alínea 5.*"))
     _v = vivacidade_limitada(M)
+    _c = valida_passos(M, _v["traco"])
+    assert _c["passos_ok"] and _c["urgencia_ok"], _c
+    _e = _v["traco"][0]
+    assert (_e["m"], _e["G"], _e["I"], _e["t"]) == (2, 210, 0, 0)
+    assert all(_x["G"] > 180 and 0 <= _x["r"] <= Fraction("0.5")
+               for _x in _v["traco"])
     mo.md(f"k máximo = **{_v['k']}**, temporizadas = **{_v['temporizadas']}**, "
           f"tempo com G>180 = **{float(_v['minutos'])} min**\n\n```\n"
           f"{fmt_traco(_v['traco'])}\n```")
@@ -602,12 +621,34 @@ def _():
 def _(M72, inv0, inv72):
     _a = e_invariante(M72, inv72, sem_hipo)
     _b = e_invariante(M72, inv0, sem_hipo)
+    assert _a["indutivo"] and not _a["implica_prop"]
+    assert not _b["indutivo"]
     mo.md(f"""
     - inv(Ls=72) em M72: indutivo = **{_a['indutivo']}**,
       implica `sem_hipo` = **{_a['implica_prop']}**
     - inv(Ls=90) em M72: indutivo = **{_b['indutivo']}**
       (contraexemplo: {"sim" if _b['ce']['indutivo'] else "não"})
     """)
+
+
+@app.cell
+def _(M72):
+    # Traço de erro construído à mão, verificado sem BMC
+    _tr = []
+
+    def _junta(m, G, I, t):
+        _tr.append(dict(m=m, G=Fraction(G), I=Fraction(I), t=Fraction(t),
+                        r=Fraction(0)))
+
+    for _k in range(7):
+        _junta(1, 100 - 4 * _k, 20, 10 * _k)
+    for _k, (_G, _I) in enumerate([(76, 20), (72, 10), (70, 5), (69, "2.5")]):
+        _junta(0, _G, _I, 10 * _k)
+    _v = valida_traco(M72, _tr)
+    assert _v["inicio_ok"] and _v["passos_ok"] and _v["urgencia_ok"], _v
+    assert _tr[-1]["G"] < 70
+    mo.md(f"Traço de erro ($L_s=72$, {len(_tr) - 1} transições), validado:"
+          f"\n\n```\n{fmt_traco(_tr)}\n```")
 
 
 @app.cell
@@ -625,6 +666,7 @@ def _(M72, btn_72):
         mo.md("sem violações até K=20 (não era esperado)")
     else:
         _val = valida_traco(M72, _res[1])
+        assert _val["inicio_ok"] and _val["passos_ok"] and _val["urgencia_ok"]
         mo.md(f"violação de `sem_hipo` em k={_res[0]}\n\n```\n"
               f"{fmt_traco(_res[1])}\n```\n\nValidação do traço: `{_val}`")
 
@@ -632,14 +674,15 @@ def _(M72, btn_72):
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    **Interpretação do contraexemplo (a confirmar com o traço obtido).**
-    Com $L_s=72$ o controlador só suspende quando $G_p<72$, mas ainda pode
-    dar um passo temporizado com $G_p$ apenas acima de 72. Nesse passo
-    $G_p$ desce até $\Delta\frac ab u$ (de 72 para 68 em BASAL, com
-    $r=0$), e a insulina já injetada continua a baixar $G$ em SUSP até $G_p$,
-    isto é, abaixo de 70. O traço típico é: SUSP prolongado (insulina quase 0,
-    $G$ perto de 72), BASAL, um passo de Euler com $r=0$ a levar $G_p$ para
-    68, suspensão, e $G$ a cair até $G_p<70$.
+    **Interpretação do contraexemplo.** Com $L_s=72$ o controlador só suspende
+    quando $G_p<72$, mas ainda pode dar um passo temporizado com $G_p=72$.
+    Um traço de erro, com $r=0$ (o do BMC pode diferir):
+
+    1. BASAL com $G=100$, $I=20$ ($I$ fica em equilíbrio, $G_p=92$);
+    2. seis passos até $G=76$, $G_p=68$: o último parte de $G_p=72$;
+    3. BASAL$\to$SUSP;
+    4. três passos em SUSP, $G=72, 70, 69$: a insulina já injetada leva $G$
+       abaixo de 70.
 
     **Relação de segurança.** Num passo temporizado
     $G_p'=G_p+\Delta(r-\frac ab u)\ge G_p-\Delta\frac ab u_B$, e o passo só
